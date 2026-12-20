@@ -87,6 +87,7 @@ export function OfflineLobby({
   onBack(): void
 }) {
   const solo = state.mode === 'solo'
+  const duel = state.settings.format === 'duel'
   const addPlayer = () =>
     dispatch({ t: 'join', id: Math.random().toString(36).slice(2), name: `Spieler ${state.players.length + 1}` })
 
@@ -102,8 +103,14 @@ export function OfflineLobby({
       <button className="back" onClick={onBack}>
         ← Zurück
       </button>
-      <h1>{solo ? 'Allein spielen' : 'Ein Handy für alle'}</h1>
-      {!solo && <p className="muted">Ihr reicht das Handy weiter. Wer dran ist, wählt ein Feld und antwortet.</p>}
+      <h1>{solo ? 'Allein spielen' : duel ? '⚔️ Duell auf einem Handy' : 'Ein Handy für alle'}</h1>
+      {!solo && (
+        <p className="muted">
+          {duel
+            ? 'Ihr wählt abwechselnd 6 Kategorien. In jeder Runde beantwortet erst der eine, dann der andere dieselben 3 Fragen.'
+            : 'Ihr reicht das Handy weiter. Wer dran ist, wählt ein Feld und antwortet.'}
+        </p>
+      )}
       <div className="players-edit">
         {state.players.map((p) => (
           <div key={p.id} className="player-edit" style={{ ['--pc' as string]: p.color }}>
@@ -122,15 +129,15 @@ export function OfflineLobby({
             )}
           </div>
         ))}
-        {!solo && state.players.length < MAX_PLAYERS && (
+        {!solo && !duel && state.players.length < MAX_PLAYERS && (
           <button className="btn" onClick={addPlayer}>
             + Spieler hinzufügen
           </button>
         )}
       </div>
-      <SettingsPanel settings={state.settings} onChange={(s) => dispatch({ t: 'settings', settings: s })} />
+      {!duel && <SettingsPanel settings={state.settings} onChange={(s) => dispatch({ t: 'settings', settings: s })} />}
       <button className="btn primary big" onClick={onStart}>
-        Spiel starten
+        {duel ? 'Duell starten' : 'Spiel starten'}
       </button>
     </div>
   )
@@ -162,6 +169,8 @@ export function HostLobby({
   onBack(): void
 }) {
   const url = joinUrl(code)
+  const duel = state.settings.format === 'duel'
+  const max = duel ? 2 : MAX_PLAYERS
   const [copied, setCopied] = useState(false)
   const share = async () => {
     if (navigator.share) {
@@ -181,7 +190,7 @@ export function HostLobby({
       <button className="back" onClick={onBack}>
         ← Raum schließen
       </button>
-      <h1>Raum erstellt</h1>
+      <h1>{duel ? '⚔️ Duell-Raum' : 'Raum erstellt'}</h1>
       <div className="room-box">
         <div>
           <p className="muted small">Raum-Code</p>
@@ -198,7 +207,7 @@ export function HostLobby({
         {status === 'open' ? '🟢 Bereit – Mitspieler können beitreten' : status === 'error' ? `🔴 ${error}` : '🟡 Verbinde …'}
       </p>
       <h2>
-        Spieler ({state.players.length}/{MAX_PLAYERS})
+        Spieler ({state.players.length}/{max})
       </h2>
       <div className="chips">
         {state.players.map((p) => (
@@ -219,9 +228,19 @@ export function HostLobby({
         ))}
         {!state.players.length && <p className="muted">Noch niemand da …</p>}
       </div>
-      <SettingsPanel settings={state.settings} onChange={(s) => dispatch({ t: 'settings', settings: s })} />
-      <button className="btn primary big" disabled={!state.players.length} onClick={onStart}>
-        {state.players.length < 2 ? 'Trotzdem starten' : 'Spiel starten'}
+      {duel ? (
+        <p className="muted center-text">
+          {state.players.length < 2 ? 'Warte auf deinen Gegner …' : 'Ihr seid komplett – los geht’s!'}
+        </p>
+      ) : (
+        <SettingsPanel settings={state.settings} onChange={(s) => dispatch({ t: 'settings', settings: s })} />
+      )}
+      <button
+        className="btn primary big"
+        disabled={duel ? state.players.length !== 2 : !state.players.length}
+        onClick={onStart}
+      >
+        {duel ? 'Duell starten' : state.players.length < 2 ? 'Trotzdem starten' : 'Spiel starten'}
       </button>
     </div>
   )
@@ -248,9 +267,11 @@ export function ClientLobby({ state, me, onBack }: { state: GameState; me: strin
         📖
       </motion.div>
       <p className="muted small">
-        {s.categories === 'random' ? `${s.catCount} zufällige Kategorien` : `${s.categories.length} gewählte Kategorien`}
-        {s.finalRound ? ' · mit Finale' : ''}
-        {s.negative ? ' · Minuspunkte' : ''}
+        {s.format === 'duel'
+          ? 'Duell: 6 Kategorien abwechselnd wählen, je 3 Fragen'
+          : s.categories === 'random' ? `${s.catCount} zufällige Kategorien` : `${s.categories.length} gewählte Kategorien`}
+        {s.format !== 'duel' && s.finalRound ? ' · mit Finale' : ''}
+        {s.format !== 'duel' && s.negative ? ' · Minuspunkte' : ''}
       </p>
     </div>
   )

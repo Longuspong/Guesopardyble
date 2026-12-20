@@ -1,10 +1,13 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { useEffect, useRef, useState } from 'react'
 import { BANK, CATEGORY_BY_ID } from '../data'
-import { maxWager, readTime } from '../game/engine'
+import { duelTime, maxWager, ranking, readTime } from '../game/engine'
 import { useNow } from '../game/hooks'
 import type { Action, AnswerLog, Cell, GameState, Player, Question } from '../game/types'
+import { DuelPickView, DuelResultView, DuelRoundView, DuelSummary } from './Duel'
 import { AnimatedNumber, Confetti, Handoff, PlayerChip, Scoreboard, TimerBar } from './common'
+import { canActFor, LETTERS, player, useHandoff } from './helpers'
+import { Explanation, MiniBurst, Options, QuestionCard } from './parts'
 import { isMuted, play, setMuted, vibrate } from './sfx'
 
 export interface GameProps {
@@ -19,14 +22,18 @@ export interface GameProps {
   onExit(): void
 }
 
-const LETTERS = ['A', 'B', 'C', 'D']
-
 export function Game(props: GameProps) {
   const { state } = props
   const ph = state.phase
   useSounds(state, props.me)
   const highlight =
-    ph.kind === 'question' ? ph.answering : ph.kind === 'board' || ph.kind === 'wager' ? state.chooser : null
+    ph.kind === 'question'
+      ? ph.answering
+      : ph.kind === 'board' || ph.kind === 'wager'
+        ? state.chooser
+        : ph.kind === 'duelPick'
+          ? ph.picker
+          : null
 
   return (
     <div className="game">
@@ -53,6 +60,7 @@ export function Game(props: GameProps) {
 function phaseKey(s: GameState) {
   const ph = s.phase
   if (ph.kind === 'question' || ph.kind === 'reveal' || ph.kind === 'wager') return ph.kind + ph.cellId
+  if (ph.kind === 'duelRound' || ph.kind === 'duelResult') return ph.kind + ph.round
   return ph.kind
 }
 
@@ -75,6 +83,12 @@ function PhaseView(props: GameProps) {
       return <FinalQuestion {...props} />
     case 'finalReveal':
       return <FinalReveal {...props} />
+    case 'duelPick':
+      return <DuelPickView {...props} />
+    case 'duelRound':
+      return <DuelRoundView {...props} />
+    case 'duelResult':
+      return <DuelResultView {...props} />
     case 'gameOver':
       return <GameOver {...props} />
     default:
@@ -83,16 +97,6 @@ function PhaseView(props: GameProps) {
 }
 
 // ---------- Hilfen ----------
-
-function player(s: GameState, id: string | null | undefined): Player | undefined {
-  return s.players.find((p) => p.id === id)
-}
-
-/** Darf dieses Gerät für Spieler `id` handeln? */
-function canActFor(p: GameProps, id: string | null | undefined) {
-  if (!id) return false
-  return p.state.mode === 'online' ? p.me === id : true
-}
 
 function cellOf(s: GameState, id: string): Cell {
   return s.board.find((c) => c.id === id)!
@@ -306,64 +310,6 @@ function WagerInput({ value, max, onChange }: { value: number; max: number; onCh
 
 // ---------- Frage ----------
 
-function QuestionCard({ cell, q, final }: { cell?: Cell; q: Question; final?: boolean }) {
-  const cat = CATEGORY_BY_ID.get(q.cat)!
-  return (
-    <motion.div
-      className="question-card"
-      initial={{ scale: 0.3, opacity: 0, rotateY: 180 }}
-      animate={{ scale: 1, opacity: 1, rotateY: 0 }}
-      transition={{ type: 'spring', stiffness: 140, damping: 18 }}
-    >
-      <div className="q-meta">
-        <span>
-          {cat.icon} {cat.name}
-        </span>
-        <span className="q-value">{final ? 'Finale' : cell?.value}</span>
-      </div>
-      <p className="q-text">{q.q}</p>
-    </motion.div>
-  )
-}
-
-function Options({
-  options,
-  enabled,
-  onPick,
-  correct,
-  chosen,
-}: {
-  options: string[]
-  enabled: boolean
-  onPick?(i: number): void
-  correct?: number
-  chosen?: (number | null)[]
-}) {
-  return (
-    <div className="options">
-      {options.map((o, i) => {
-        const isCorrect = correct === i
-        const isWrong = correct !== undefined && !isCorrect && chosen?.includes(i)
-        return (
-          <motion.button
-            key={i}
-            className={`option ${isCorrect ? 'correct' : ''} ${isWrong ? 'wrong' : ''}`}
-            disabled={!enabled}
-            initial={{ opacity: 0, x: i % 2 ? 30 : -30 }}
-            animate={isWrong ? { opacity: 1, x: [0, -8, 8, -6, 6, 0] } : { opacity: 1, x: 0, scale: isCorrect ? [1, 1.06, 1] : 1 }}
-            transition={{ delay: correct === undefined ? 0.3 + i * 0.07 : 0, duration: isWrong ? 0.4 : 0.35 }}
-            whileTap={enabled ? { scale: 0.96 } : undefined}
-            onClick={() => onPick?.(i)}
-          >
-            <span className="opt-letter">{LETTERS[i]}</span>
-            <span>{o}</span>
-          </motion.button>
-        )
-      })}
-    </div>
-  )
-}
-
 function QuestionView(props: GameProps) {
   const { state, dispatch, me } = props
   const ph = state.phase as Extract<GameState['phase'], { kind: 'question' }>
@@ -381,7 +327,7 @@ function QuestionView(props: GameProps) {
 
   return (
     <div className="question-view">
-      <QuestionCard cell={cell} q={q} />
+      <QuestionCard value={cell.value} q={q} />
       {ph.wager !== undefined && <p className="wager-note">Einsatz: {ph.wager} Punkte</p>}
 
       {reading ? (
@@ -465,15 +411,6 @@ function ResultLines({ state, log, options }: { state: GameState; log: AnswerLog
   )
 }
 
-function Explanation({ q }: { q: Question }) {
-  return (
-    <motion.div className="explain" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.5 }}>
-      <p className="ref">📖 {q.ref}</p>
-      {q.note && <p className="note">{q.note}</p>}
-    </motion.div>
-  )
-}
-
 function RevealView(props: GameProps) {
   const { state, dispatch } = props
   const ph = state.phase as Extract<GameState['phase'], { kind: 'reveal' }>
@@ -485,7 +422,7 @@ function RevealView(props: GameProps) {
   const next = state.mode === 'local' ? nextName(state) : null
   return (
     <div className="question-view">
-      <QuestionCard cell={cell} q={q} />
+      <QuestionCard value={cell.value} q={q} />
       <Options options={cell.options} enabled={false} correct={cell.correct} chosen={ph.log.map((l) => l.choice)} />
       {solo ? (
         last && (
@@ -511,26 +448,6 @@ function RevealView(props: GameProps) {
 function nextName(s: GameState) {
   const i = s.players.findIndex((p) => p.id === s.chooser)
   return s.players.length > 1 ? s.players[(i + 1) % s.players.length].name : null
-}
-
-function MiniBurst() {
-  return (
-    <div className="burst" aria-hidden>
-      {Array.from({ length: 14 }, (_, i) => {
-        const a = (i / 14) * Math.PI * 2
-        return (
-          <motion.span
-            key={i}
-            initial={{ x: 0, y: 0, opacity: 1, scale: 1 }}
-            animate={{ x: Math.cos(a) * 140, y: Math.sin(a) * 140, opacity: 0, scale: 0.4 }}
-            transition={{ duration: 0.9, ease: 'easeOut' }}
-          >
-            ✦
-          </motion.span>
-        )
-      })}
-    </div>
-  )
 }
 
 // ---------- Finale ----------
@@ -565,11 +482,6 @@ function pendingHere(p: GameProps, done: Record<string, number>, eligible?: Reco
   const todo = p.state.players.filter((x) => x.connected && !(x.id in done) && (!eligible || x.id in eligible))
   if (p.state.mode === 'online') return todo.find((x) => x.id === p.me) ?? null
   return todo[0] ?? null
-}
-
-function useHandoff(id: string | undefined, multi: boolean) {
-  const [ready, setReady] = useState<string | null>(null)
-  return { needsHandoff: multi && !!id && ready !== id, confirm: () => setReady(id ?? null) }
 }
 
 function Waiting({ state, done, label }: { state: GameState; done: Record<string, number>; label: string }) {
@@ -656,7 +568,7 @@ function FinalQuestion(props: GameProps) {
 
   return (
     <div className="question-view">
-      <QuestionCard q={q} final />
+      <QuestionCard value="Finale" q={q} />
       {state.mode === 'online' && <TimerBar start={ph.deadline - 40000} end={ph.deadline} now={now} />}
       {who ? (
         <>
@@ -683,7 +595,7 @@ function FinalReveal(props: GameProps) {
   const q = finalQuestion(state)
   return (
     <div className="question-view">
-      <QuestionCard q={q} final />
+      <QuestionCard value="Finale" q={q} />
       <Options options={state.final!.options} enabled={false} correct={state.final!.correct} chosen={ph.log.map((l) => l.choice)} />
       <ResultLines state={state} log={ph.log} options={state.final!.options} />
       <Explanation q={q} />
@@ -700,14 +612,20 @@ function FinalReveal(props: GameProps) {
 
 function GameOver(props: GameProps) {
   const { state, dispatch, isHost, onExit } = props
-  const ranked = [...state.players].sort((a, b) => b.score - a.score)
+  const ranked = ranking(state)
   const solo = state.players.length === 1
   const top = ranked[0]
   return (
     <div className="center-col">
       <Confetti />
       <motion.h1 className="final-title" initial={{ y: -50, opacity: 0 }} animate={{ y: 0, opacity: 1 }}>
-        {solo ? 'Geschafft!' : ranked.length > 1 && ranked[1].score === top.score ? 'Unentschieden!' : `${top.name} gewinnt!`}
+        {solo
+          ? 'Geschafft!'
+          : ranked.length > 1 &&
+              ranked[1].score === top.score &&
+              (!state.duel || duelTime(state, ranked[0].id) === duelTime(state, ranked[1].id))
+            ? 'Unentschieden!'
+            : `${top.name} gewinnt!`}
       </motion.h1>
       {solo ? (
         <motion.div className="solo-score" initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ type: 'spring', delay: 0.3 }}>
@@ -734,6 +652,7 @@ function GameOver(props: GameProps) {
           ))}
         </div>
       )}
+      {state.duel && <DuelSummary state={state} />}
       <div className="row">
         {(isHost || state.mode !== 'online') && (
           <button className="btn primary big" onClick={() => dispatch({ t: 'restart' })}>

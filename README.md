@@ -8,11 +8,12 @@ Zu jeder Antwort wird die Bibelstelle angezeigt.
 
 | Modus | Geräte | Ablauf |
 |---|---|---|
+| **Duell** | 1 oder 2 Handys, 2 Spieler | Abwechselnd 6 Kategorien wählen, dann 6 kurze Runden mit je 3 Fragen (100/200/300 Punkte, 20 Sekunden pro Frage). Beide beantworten dieselben Fragen; bei Punktgleichstand entscheidet die Zeit für die richtigen Antworten. Dauer ca. 10 Minuten |
 | **Allein spielen** | 1 Handy | Feld wählen, antworten, Rekord knacken |
 | **Ein Handy für alle** | 1 Handy, 2–6 Spieler | Handy wird weitergereicht, im Finale mit „Gib das Handy an …“-Bildschirm |
 | **Raum erstellen / beitreten** | bis zu 6 Handys | Ein Handy öffnet den Raum (Code + QR), die anderen treten bei, jeder hat seinen eigenen Buzzer. Optional ist das Host-Gerät nur Spielbrett (TV/Laptop) |
 
-Spielregeln: 6 Kategorien × 5 Fragen (100–500 Punkte), „Doppelt oder nichts“-Felder mit eigenem Einsatz,
+Spielbrett-Regeln: 6 Kategorien × 5 Fragen (100–500 Punkte), „Doppelt oder nichts“-Felder mit eigenem Einsatz,
 Finalrunde mit geheimen Einsätzen. Antworten per Multiple Choice, also automatisch gewertet.
 Minuspunkte, Anzahl der Kategorien und das Finale lassen sich einstellen.
 

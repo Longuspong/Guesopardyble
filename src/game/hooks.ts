@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { BANK, CATEGORY_IDS } from '../data'
 import { ClientRoom, HostRoom } from '../net/room'
 import { createGame, MAX_PLAYERS, nextDeadline, reduce, type Ctx } from './engine'
-import type { Action, GameState, Mode, Settings } from './types'
+import type { Action, Format, GameState, Mode } from './types'
 
 export const CTX: Ctx = { bank: BANK, catIds: CATEGORY_IDS }
 
@@ -92,16 +92,16 @@ export function useEngine(init: () => GameState, onChange?: (s: GameState) => vo
   return { state, dispatch, ref }
 }
 
-export function useOfflineGame(mode: Exclude<Mode, 'online'>, resume: GameState | null) {
+export function useOfflineGame(mode: Exclude<Mode, 'online'>, format: Format, resume: GameState | null) {
   return useEngine(
-    () => resume ?? createGame(mode),
+    () => resume ?? createGame(mode, { format }),
     (s) => sessionStorage.setItem(SAVE_KEY, JSON.stringify({ state: s, savedAt: Date.now() } satisfies Saved)),
   )
 }
 
 export type NetStatus = 'connecting' | 'open' | 'lost' | 'error'
 
-export function useHostGame(code: string, me: string | null, myName: string, resume: GameState | null) {
+export function useHostGame(code: string, me: string | null, myName: string, format: Format, resume: GameState | null) {
   const roomRef = useRef<HostRoom | null>(null)
   const [status, setStatus] = useState<NetStatus>('connecting')
   const [error, setError] = useState<string | null>(null)
@@ -109,7 +109,7 @@ export function useHostGame(code: string, me: string | null, myName: string, res
   const engine = useEngine(
     () => {
       if (resume) return resume
-      let s = createGame('online', { hostIsBoard: !me } as Partial<Settings>)
+      let s = createGame('online', { hostIsBoard: !me, format })
       if (me) s = reduce(s, { t: 'join', id: me, name: myName }, Date.now(), CTX)
       return s
     },
@@ -126,6 +126,7 @@ export function useHostGame(code: string, me: string | null, myName: string, res
         const s = ref.current
         const known = s.players.some((p) => p.id === id)
         if (!known && s.phase.kind !== 'lobby') return 'Das Spiel läuft bereits.'
+        if (!known && s.settings.format === 'duel' && s.players.length >= 2) return 'Das Duell ist schon voll (2 Spieler).'
         if (!known && s.players.length >= MAX_PLAYERS) return 'Der Raum ist voll (max. 6 Spieler).'
         dispatch({ t: 'join', id, name })
         // auch wenn sich nichts geändert hat: Neuankömmling braucht den Stand

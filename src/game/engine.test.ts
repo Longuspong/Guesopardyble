@@ -210,3 +210,94 @@ describe('Lobby', () => {
     expect(s.players).toHaveLength(2)
   })
 })
+
+describe('Duell', () => {
+  function duel(mode: Mode = 'local') {
+    let s = createGame(mode, { format: 'duel' })
+    s = run(s, { t: 'join', id: 'p1', name: 'A' }, { t: 'join', id: 'p2', name: 'B' }, { t: 'join', id: 'p3', name: 'C' })
+    expect(s.players).toHaveLength(2)
+    return run(s, { t: 'start', seed: 5 })
+  }
+  const other = (id: string) => (id === 'p1' ? 'p2' : 'p1')
+
+  function draft(s: GameState) {
+    const cats = ['zahlen', 'tiere', 'orte', 'koenige', 'apg', 'vers'] as const
+    for (const cat of cats) {
+      const ph = s.phase as Extract<GameState['phase'], { kind: 'duelPick' }>
+      s = run(s, { t: 'duelPick', by: ph.picker, cat })
+    }
+    return s
+  }
+
+  it('Kategorien werden abwechselnd gewählt, keine doppelt', () => {
+    let s = duel()
+    expect(s.phase.kind).toBe('duelPick')
+    const first = (s.phase as { picker: string }).picker
+    s = run(s, { t: 'duelPick', by: other(first), cat: 'zahlen' })
+    expect(s.duel!.rounds).toHaveLength(0)
+    s = run(s, { t: 'duelPick', by: first, cat: 'zahlen' })
+    expect((s.phase as { picker: string }).picker).toBe(other(first))
+    s = run(s, { t: 'duelPick', by: other(first), cat: 'zahlen' })
+    expect(s.duel!.rounds).toHaveLength(1)
+    s = run(s, { t: 'duelPick', by: other(first), cat: 'tiere' })
+    expect(s.duel!.rounds.map((r) => r.by)).toEqual([first, other(first)])
+  })
+
+  it('6 Runden mit je 3 Fragen, Punkte erst nach der Runde', () => {
+    let s = draft(duel())
+    expect(s.duel!.rounds).toHaveLength(6)
+    for (const r of s.duel!.rounds) {
+      expect(r.questions.map((q) => q.value)).toEqual([100, 200, 300])
+      for (const q of r.questions) expect(BANK.get(q.questionId)!.cat).toBe(r.cat)
+    }
+    expect(s.phase.kind).toBe('duelRound')
+    const r0 = s.duel!.rounds[0]
+    // A: alles richtig, B: nur die erste
+    r0.questions.forEach((q, i) => (s = run(s, { t: 'duelAnswer', by: 'p1', index: i, choice: q.correct, ms: 3000 })))
+    expect(s.players[0].score).toBe(0)
+    s = run(s, { t: 'duelAnswer', by: 'p2', index: 1, choice: 0, ms: 1 }) // falscher Index → ignoriert
+    expect((s.phase as { answers: Record<string, unknown[]> }).answers.p2).toHaveLength(0)
+    s = run(
+      s,
+      { t: 'duelAnswer', by: 'p2', index: 0, choice: r0.questions[0].correct, ms: 2000 },
+      { t: 'duelAnswer', by: 'p2', index: 1, choice: (r0.questions[1].correct + 1) % 4, ms: 2000 },
+      { t: 'duelAnswer', by: 'p2', index: 2, choice: null, ms: 20000 },
+    )
+    expect(s.phase.kind).toBe('duelResult')
+    expect(s.players.map((p) => p.score)).toEqual([600, 100])
+    for (let r = 1; r < 6; r++) {
+      s = run(s, { t: 'continue' })
+      expect(s.phase).toMatchObject({ kind: 'duelRound', round: r })
+      for (const id of ['p1', 'p2']) for (let i = 0; i < 3; i++) s = run(s, { t: 'duelAnswer', by: id, index: i, choice: null, ms: 0 })
+    }
+    s = run(s, { t: 'continue' })
+    expect(s.phase.kind).toBe('gameOver')
+  })
+
+  it('bei Gleichstand gewinnt, wer schneller richtig war', async () => {
+    const { ranking } = await import('./engine')
+    let s = draft(duel())
+    const r0 = s.duel!.rounds[0]
+    for (const [id, ms] of [['p1', 9000], ['p2', 4000]] as const)
+      r0.questions.forEach((q, i) => (s = run(s, { t: 'duelAnswer', by: id, index: i, choice: q.correct, ms })))
+    expect(s.players[0].score).toBe(s.players[1].score)
+    expect(ranking(s)[0].id).toBe('p2')
+  })
+
+  it('online: Zeitablauf wählt Kategorie bzw. füllt fehlende Antworten auf', () => {
+    let s = duel('online')
+    t += TIMING.duelPick + 10
+    s = run(s, { t: 'tick' })
+    expect(s.duel!.rounds).toHaveLength(1)
+    s = draft({ ...s })
+    expect(s.duel!.rounds.length).toBeGreaterThanOrEqual(6)
+    const ph = s.phase as Extract<GameState['phase'], { kind: 'duelRound' }>
+    s = run(s, { t: 'duelAnswer', by: 'p1', index: 0, choice: 0, ms: 100 })
+    t = ph.deadline + 10
+    s = run(s, { t: 'tick' })
+    expect(s.phase.kind).toBe('duelResult')
+    const res = s.phase as Extract<GameState['phase'], { kind: 'duelResult' }>
+    expect(res.answers.p1).toHaveLength(3)
+    expect(res.answers.p2).toHaveLength(3)
+  })
+})

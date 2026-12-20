@@ -12,16 +12,17 @@ import {
   useHostGame,
   useOfflineGame,
 } from './game/hooks'
-import type { GameState } from './game/types'
+import type { Format, GameState } from './game/types'
 import { newRoomCode, normalizeCode } from './net/room'
 import { Game } from './ui/Game'
 import { ClientLobby, HostLobby, OfflineLobby } from './ui/Lobby'
 
 type Screen =
   | { s: 'home' }
-  | { s: 'offline'; mode: 'solo' | 'local'; resume: GameState | null }
-  | { s: 'hostSetup' }
-  | { s: 'host'; code: string; me: string | null; name: string; resume: GameState | null }
+  | { s: 'offline'; mode: 'solo' | 'local'; format: Format; resume: GameState | null }
+  | { s: 'duel' }
+  | { s: 'hostSetup'; format: Format }
+  | { s: 'host'; code: string; me: string | null; name: string; format: Format; resume: GameState | null }
   | { s: 'join'; code: string }
   | { s: 'client'; code: string; name: string }
 
@@ -43,9 +44,11 @@ export default function App() {
     case 'home':
       return <Home go={setScreen} />
     case 'offline':
-      return <OfflineGame key={screen.mode} mode={screen.mode} resume={screen.resume} onExit={home} />
+      return <OfflineGame key={screen.mode + screen.format} {...screen} onExit={home} />
+    case 'duel':
+      return <DuelSetup go={setScreen} onBack={home} />
     case 'hostSetup':
-      return <HostSetup go={setScreen} onBack={home} />
+      return <HostSetup format={screen.format} go={setScreen} onBack={home} />
     case 'host':
       return <HostGame {...screen} onExit={home} />
     case 'join':
@@ -59,14 +62,30 @@ function Home({ go }: { go(s: Screen): void }) {
   const saved = loadSaved()
   const resumable = saved && !['lobby', 'gameOver'].includes(saved.state.phase.kind) ? saved : null
   const items: { icon: string; title: string; sub: string; onClick(): void }[] = [
-    { icon: '🙋', title: 'Allein spielen', sub: 'Knack deinen Rekord', onClick: () => go({ s: 'offline', mode: 'solo', resume: null }) },
+    {
+      icon: '⚔️',
+      title: 'Duell',
+      sub: '2 Spieler · 6 Kategorien abwechselnd wählen · ca. 10 Minuten',
+      onClick: () => go({ s: 'duel' }),
+    },
+    {
+      icon: '🙋',
+      title: 'Allein spielen',
+      sub: 'Knack deinen Rekord',
+      onClick: () => go({ s: 'offline', mode: 'solo', format: 'board', resume: null }),
+    },
     {
       icon: '🛋️',
       title: 'Ein Handy für alle',
       sub: '2–6 Spieler, Handy wird weitergereicht',
-      onClick: () => go({ s: 'offline', mode: 'local', resume: null }),
+      onClick: () => go({ s: 'offline', mode: 'local', format: 'board', resume: null }),
     },
-    { icon: '📡', title: 'Raum erstellen', sub: 'Jeder mit eigenem Handy (bis 6)', onClick: () => go({ s: 'hostSetup' }) },
+    {
+      icon: '📡',
+      title: 'Raum erstellen',
+      sub: 'Jeder mit eigenem Handy (bis 6)',
+      onClick: () => go({ s: 'hostSetup', format: 'board' }),
+    },
     { icon: '🔑', title: 'Raum beitreten', sub: 'Mit Code oder QR', onClick: () => go({ s: 'join', code: '' }) },
   ]
   return (
@@ -83,8 +102,20 @@ function Home({ go }: { go(s: Screen): void }) {
           className="btn primary big"
           onClick={() =>
             resumable.code
-              ? go({ s: 'host', code: resumable.code, me: resumable.me ?? null, name: '', resume: resumable.state })
-              : go({ s: 'offline', mode: resumable.state.mode as 'solo' | 'local', resume: resumable.state })
+              ? go({
+                  s: 'host',
+                  code: resumable.code,
+                  me: resumable.me ?? null,
+                  name: '',
+                  format: resumable.state.settings.format,
+                  resume: resumable.state,
+                })
+              : go({
+                  s: 'offline',
+                  mode: resumable.state.mode as 'solo' | 'local',
+                  format: resumable.state.settings.format,
+                  resume: resumable.state,
+                })
           }
         >
           ▶ Laufendes Spiel fortsetzen
@@ -94,7 +125,7 @@ function Home({ go }: { go(s: Screen): void }) {
         {items.map((it, i) => (
           <motion.button
             key={it.title}
-            className="menu-card"
+            className={`menu-card ${i === 0 ? 'wide' : ''}`}
             onClick={it.onClick}
             initial={{ opacity: 0, y: 30 }}
             animate={{ opacity: 1, y: 0 }}
@@ -115,34 +146,80 @@ function Home({ go }: { go(s: Screen): void }) {
   )
 }
 
-function OfflineGame({ mode, resume, onExit }: { mode: 'solo' | 'local'; resume: GameState | null; onExit(): void }) {
-  const { state, dispatch } = useOfflineGame(mode, resume)
+function OfflineGame({
+  mode,
+  format,
+  resume,
+  onExit,
+}: {
+  mode: 'solo' | 'local'
+  format: Format
+  resume: GameState | null
+  onExit(): void
+}) {
+  const { state, dispatch } = useOfflineGame(mode, format, resume)
   if (state.phase.kind === 'lobby')
     return <OfflineLobby state={state} dispatch={dispatch} onStart={() => dispatch(startAction())} onBack={onExit} />
   return <Game state={state} me={null} dispatch={dispatch} isHost onExit={onExit} />
 }
 
-function HostSetup({ go, onBack }: { go(s: Screen): void; onBack(): void }) {
-  const [name, setName] = useState(savedName())
-  const [plays, setPlays] = useState(true)
+function DuelSetup({ go, onBack }: { go(s: Screen): void; onBack(): void }) {
   return (
     <div className="screen">
       <button className="back" onClick={onBack}>
         ← Zurück
       </button>
-      <h1>Raum erstellen</h1>
+      <h1>⚔️ Duell</h1>
+      <ol className="rules">
+        <li>Ihr wählt abwechselnd Kategorien, bis 6 feststehen.</li>
+        <li>Pro Kategorie gibt es eine Runde mit 3 Fragen (100, 200, 300 Punkte) und je 20 Sekunden.</li>
+        <li>Beide beantworten dieselben Fragen. Die Punkte siehst du erst nach der Runde.</li>
+        <li>Bei Gleichstand gewinnt, wer für die richtigen Antworten weniger Zeit gebraucht hat.</li>
+      </ol>
+      <div className="menu-grid">
+        <motion.button
+          className="menu-card"
+          whileTap={{ scale: 0.96 }}
+          onClick={() => go({ s: 'offline', mode: 'local', format: 'duel', resume: null })}
+        >
+          <span className="menu-icon">📱</span>
+          <span className="menu-title">Ein Handy</span>
+          <span className="menu-sub">Ihr gebt das Handy pro Runde weiter</span>
+        </motion.button>
+        <motion.button className="menu-card" whileTap={{ scale: 0.96 }} onClick={() => go({ s: 'hostSetup', format: 'duel' })}>
+          <span className="menu-icon">📱📱</span>
+          <span className="menu-title">Zwei Handys</span>
+          <span className="menu-sub">Raum erstellen, der andere tritt bei</span>
+        </motion.button>
+      </div>
+      <p className="muted small center-text">Der andere öffnet auf seinem Handy „Raum beitreten“.</p>
+    </div>
+  )
+}
+
+function HostSetup({ format, go, onBack }: { format: Format; go(s: Screen): void; onBack(): void }) {
+  const [name, setName] = useState(savedName())
+  const [plays, setPlays] = useState(true)
+  const duel = format === 'duel'
+  return (
+    <div className="screen">
+      <button className="back" onClick={onBack}>
+        ← Zurück
+      </button>
+      <h1>{duel ? 'Duell-Raum erstellen' : 'Raum erstellen'}</h1>
       <p className="muted">
-        Dieses Gerät hält das Spiel. Die anderen treten mit ihrem Handy über Code oder QR bei – alle Geräte brauchen
-        Internet.
+        {duel
+          ? 'Dein Gegner tritt mit seinem Handy über Code oder QR bei. Beide Handys brauchen Internet.'
+          : 'Dieses Gerät hält das Spiel. Die anderen treten mit ihrem Handy über Code oder QR bei – alle Geräte brauchen Internet.'}
       </p>
-      <div className="seg">
+      {!duel && <div className="seg">
         <button className={plays ? 'on' : ''} onClick={() => setPlays(true)}>
           📱 Ich spiele mit
         </button>
         <button className={!plays ? 'on' : ''} onClick={() => setPlays(false)}>
           📺 Nur Spielbrett (TV/Laptop)
         </button>
-      </div>
+      </div>}
       {plays && (
         <label className="field">
           Dein Name
@@ -154,7 +231,7 @@ function HostSetup({ go, onBack }: { go(s: Screen): void; onBack(): void }) {
         disabled={plays && !name.trim()}
         onClick={() => {
           if (plays) saveName(name.trim())
-          go({ s: 'host', code: newRoomCode(), me: plays ? playerId() : null, name: name.trim(), resume: null })
+          go({ s: 'host', code: newRoomCode(), me: plays ? playerId() : null, name: name.trim(), format, resume: null })
         }}
       >
         Raum öffnen
@@ -167,16 +244,18 @@ function HostGame({
   code,
   me,
   name,
+  format,
   resume,
   onExit,
 }: {
   code: string
   me: string | null
   name: string
+  format: Format
   resume: GameState | null
   onExit(): void
 }) {
-  const { state, dispatch, status, error } = useHostGame(code, me, name, resume)
+  const { state, dispatch, status, error } = useHostGame(code, me, name, format, resume)
   if (state.phase.kind === 'lobby')
     return (
       <HostLobby

@@ -79,7 +79,11 @@ export interface Cell {
   daily: boolean
 }
 
+/** board = klassisches Spielbrett, duel = Duell für 2 Spieler (Kategorien abwechselnd wählen, 6 kurze Runden) */
+export type Format = 'board' | 'duel'
+
 export interface Settings {
+  format: Format
   categories: CategoryId[] | 'random'
   /** Anzahl Kategorien bei Zufallsauswahl */
   catCount: number
@@ -123,7 +127,42 @@ export type Phase =
       deadline: number
     }
   | { kind: 'finalReveal'; log: AnswerLog[] }
+  /** Duell: Kategorien werden abwechselnd gewählt */
+  | { kind: 'duelPick'; picker: string; deadline: number }
+  /** Duell: beide beantworten die drei Fragen der Runde, jeder in seinem Tempo */
+  | { kind: 'duelRound'; round: number; answers: Record<string, DuelAnswer[]>; deadline: number }
+  | { kind: 'duelResult'; round: number; answers: Record<string, DuelAnswer[]>; until: number }
   | { kind: 'gameOver' }
+
+export interface DuelAnswer {
+  choice: number | null
+  correct: boolean
+  /** benötigte Zeit in ms */
+  ms: number
+}
+
+export interface DuelQuestion {
+  questionId: string
+  options: string[]
+  correct: number
+  value: number
+}
+
+export interface DuelRound {
+  cat: CategoryId
+  /** wer die Kategorie gewählt hat */
+  by: string
+  questions: DuelQuestion[]
+  /** Antworten aller Spieler, nach Abschluss der Runde */
+  answers?: Record<string, DuelAnswer[]>
+}
+
+export interface DuelState {
+  rounds: DuelRound[]
+  /** für die Fragenauswahl */
+  seed: number
+  recent: string[]
+}
 
 export interface FinalQuestion {
   questionId: string
@@ -140,6 +179,7 @@ export interface GameState {
   board: Cell[]
   boardCats: CategoryId[]
   final: FinalQuestion | null
+  duel: DuelState | null
   phase: Phase
   /** Zähler, damit Clients veraltete Zustände erkennen */
   rev: number
@@ -159,6 +199,8 @@ export type Action =
   | { t: 'continue' }
   | { t: 'finalWager'; by: string; amount: number }
   | { t: 'finalAnswer'; by: string; choice: number }
+  | { t: 'duelPick'; by: string; cat: CategoryId }
+  | { t: 'duelAnswer'; by: string; index: number; choice: number | null; ms: number }
   | { t: 'tick' }
   | { t: 'restart' }
   | { t: 'end' }

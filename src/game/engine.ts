@@ -1,6 +1,7 @@
 import type {
   Action,
   AnswerLog,
+  DuelAnswer,
   Cell,
   CategoryId,
   GameState,
@@ -32,9 +33,24 @@ export const TIMING = {
   finalIntro: 3500,
   finalWager: 30000,
   finalQuestion: 40000,
+  /** Duell: Zeit pro Frage */
+  duelQuestion: 20000,
+  /** Duell (online): Zeit für die Kategoriewahl, danach wird zufällig gewählt */
+  duelPick: 30000,
+  /** Duell (online): Puffer zum Lesen der Auflösung */
+  duelResult: 15000,
 }
 
+export const DUEL_ROUNDS = 6
+/** Fragen pro Duell-Runde: Schwierigkeitsstufen und Punkte */
+export const DUEL_SLOTS: { levels: Level[]; value: number }[] = [
+  { levels: [1, 2], value: 100 },
+  { levels: [3], value: 200 },
+  { levels: [4, 5], value: 300 },
+]
+
 export const DEFAULT_SETTINGS: Settings = {
+  format: 'board',
   categories: 'random',
   catCount: 6,
   dailyDoubles: 1,
@@ -76,6 +92,7 @@ export function createGame(mode: Mode, settings: Partial<Settings> = {}): GameSt
     board: [],
     boardCats: [],
     final: null,
+    duel: null,
     phase: { kind: 'lobby' },
     rev: 0,
   }
@@ -206,6 +223,7 @@ function step(s: GameState, a: Action, now: number, ctx: Ctx): GameState {
       }
       if (ph.kind !== 'lobby' || s.players.length >= MAX_PLAYERS) return s
       if (s.mode === 'solo' && s.players.length >= 1) return s
+      if (s.settings.format === 'duel' && s.players.length >= 2) return s
       const used = new Set(s.players.map((p) => p.color))
       const color = PLAYER_COLORS.find((c) => !used.has(c)) ?? PLAYER_COLORS[0]
       const name = a.name.trim().slice(0, 16) || `Spieler ${s.players.length + 1}`
@@ -230,6 +248,19 @@ function step(s: GameState, a: Action, now: number, ctx: Ctx): GameState {
 
     case 'start': {
       if (ph.kind !== 'lobby' || !s.players.length) return s
+      if (s.settings.format === 'duel') {
+        if (s.players.length !== 2) return s
+        const picker = s.players[Math.floor(rng(a.seed ^ 0x9e3779b9)() * 2)].id
+        return {
+          ...s,
+          board: [],
+          boardCats: [],
+          final: null,
+          chooser: picker,
+          duel: { rounds: [], seed: a.seed, recent: (a.recent ?? []).slice(0, 250) },
+          phase: { kind: 'duelPick', picker, deadline: pickDeadline(s, now) },
+        }
+      }
       const { board, cats, final } = buildBoard([...ctx.bank.values()], s.settings, ctx.catIds, a.seed, new Set(a.recent ?? []))
       const chooser = s.players[Math.floor(rng(a.seed ^ 0x9e3779b9)() * s.players.length)].id
       return { ...s, board, boardCats: cats, final, chooser, phase: { kind: 'board' } }
@@ -246,6 +277,7 @@ function step(s: GameState, a: Action, now: number, ctx: Ctx): GameState {
         board: [],
         boardCats: [],
         final: null,
+        duel: null,
         chooser: null,
         phase: { kind: 'lobby' },
       }
@@ -323,7 +355,30 @@ function step(s: GameState, a: Action, now: number, ctx: Ctx): GameState {
       }
       if (ph.kind === 'finalIntro') return startFinalWager(s, now)
       if (ph.kind === 'finalReveal') return { ...s, phase: { kind: 'gameOver' } }
+      if (ph.kind === 'duelResult') {
+        const next = ph.round + 1
+        if (next >= s.duel!.rounds.length) return { ...s, phase: { kind: 'gameOver' } }
+        return startDuelRound(s, next, now)
+      }
       return s
+    }
+
+    case 'duelPick': {
+      if (ph.kind !== 'duelPick' || a.by !== ph.picker || !s.duel) return s
+      if (!duelCategories(s, ctx).includes(a.cat)) return s
+      return duelPick(s, a.cat, a.by, now, ctx)
+    }
+
+    case 'duelAnswer': {
+      if (ph.kind !== 'duelRound' || !s.duel) return s
+      const mine = ph.answers[a.by]
+      if (!mine || a.index !== mine.length || a.index >= DUEL_SLOTS.length) return s
+      const q = s.duel.rounds[ph.round].questions[a.index]
+      const choice = a.choice === null || a.choice < 0 || a.choice > 3 ? null : a.choice
+      const answer = { choice, correct: choice === q.correct, ms: clampInt(a.ms, 0, TIMING.duelQuestion) }
+      const answers = { ...ph.answers, [a.by]: [...mine, answer] }
+      const s2: GameState = { ...s, phase: { ...ph, answers } }
+      return duelRoundDone(s2, answers) ? finishDuelRound(s2, ph.round, answers, now) : s2
     }
 
     case 'finalWager': {
@@ -437,9 +492,106 @@ function tick(s: GameState, now: number, ctx: Ctx): GameState {
     case 'finalQuestion':
       if (now <= ph.deadline) return s
       return resolveFinal(s, ph.wagers, ph.answers)
+    case 'duelPick': {
+      if (now <= ph.deadline) return s
+      const options = duelCategories(s, ctx)
+      const cat = options[Math.floor(rng(s.duel!.seed + s.duel!.rounds.length * 31)() * options.length)]
+      return duelPick(s, cat, ph.picker, now, ctx)
+    }
+    case 'duelRound': {
+      if (now <= ph.deadline) return s
+      const answers = { ...ph.answers }
+      for (const id of Object.keys(answers)) {
+        const list = [...answers[id]]
+        while (list.length < DUEL_SLOTS.length) list.push({ choice: null, correct: false, ms: TIMING.duelQuestion })
+        answers[id] = list
+      }
+      return finishDuelRound(s, ph.round, answers, now)
+    }
+    case 'duelResult':
+      if (ph.until && now >= ph.until) return step(s, { t: 'continue' }, now, ctx)
+      return s
     default:
       return s
   }
+}
+
+// ---------- Duell ----------
+
+const isOnline = (s: GameState) => s.mode === 'online'
+
+function pickDeadline(s: GameState, now: number) {
+  return now + (isOnline(s) ? TIMING.duelPick : NO_LIMIT)
+}
+
+/** Kategorien, die im Duell noch gewählt werden können */
+export function duelCategories(s: GameState, ctx: Ctx): CategoryId[] {
+  const taken = new Set(s.duel?.rounds.map((r) => r.cat))
+  const bank = [...ctx.bank.values()]
+  return ctx.catIds.filter(
+    (c) => !taken.has(c) && DUEL_SLOTS.every((slot) => bank.some((q) => q.cat === c && slot.levels.includes(q.level))),
+  )
+}
+
+function duelPick(s: GameState, cat: CategoryId, by: string, now: number, ctx: Ctx): GameState {
+  const duel = s.duel!
+  const rand = rng(duel.seed + duel.rounds.length * 7919)
+  const recent = new Set(duel.recent)
+  const questions = DUEL_SLOTS.map((slot) => {
+    const pool = [...ctx.bank.values()].filter((q) => q.cat === cat && slot.levels.includes(q.level))
+    const fresh = pool.filter((q) => !recent.has(q.id))
+    const list = fresh.length ? fresh : pool
+    const q = list[Math.floor(rand() * list.length)]
+    return { questionId: q.id, ...options(q, rand), value: slot.value }
+  })
+  const rounds = [...duel.rounds, { cat, by, questions }]
+  const s2: GameState = { ...s, duel: { ...duel, rounds } }
+  if (rounds.length >= DUEL_ROUNDS) return startDuelRound(s2, 0, now)
+  const picker = nextPlayer(s, by)!
+  return { ...s2, chooser: picker, phase: { kind: 'duelPick', picker, deadline: pickDeadline(s, now) } }
+}
+
+function startDuelRound(s: GameState, round: number, now: number): GameState {
+  const answers: Record<string, DuelAnswer[]> = {}
+  for (const p of s.players) answers[p.id] = []
+  // online: Zeit für drei Fragen plus Puffer; auf einem Handy keine Gesamtzeit (es wird weitergereicht)
+  const deadline = now + (isOnline(s) ? DUEL_SLOTS.length * TIMING.duelQuestion + 20000 : NO_LIMIT)
+  return { ...s, phase: { kind: 'duelRound', round, answers, deadline } }
+}
+
+function duelRoundDone(s: GameState, answers: Record<string, DuelAnswer[]>) {
+  // getrennte Spieler halten die Runde nicht auf (die Uhr füllt ihre Antworten später auf)
+  return s.players.every((p) => answers[p.id]?.length === DUEL_SLOTS.length || !p.connected)
+}
+
+function finishDuelRound(s: GameState, round: number, answers: Record<string, DuelAnswer[]>, now: number): GameState {
+  const duel = s.duel!
+  const r = duel.rounds[round]
+  const full: Record<string, DuelAnswer[]> = {}
+  let players = s.players
+  for (const p of s.players) {
+    const list = [...(answers[p.id] ?? [])]
+    while (list.length < DUEL_SLOTS.length) list.push({ choice: null, correct: false, ms: TIMING.duelQuestion })
+    full[p.id] = list
+    const gained = list.reduce((sum, x, i) => sum + (x.correct ? r.questions[i].value : 0), 0)
+    players = addScore(players, p.id, gained)
+  }
+  const rounds = duel.rounds.map((x, i) => (i === round ? { ...x, answers: full } : x))
+  const until = isOnline(s) ? now + TIMING.duelResult : 0
+  return { ...s, players, duel: { ...duel, rounds }, phase: { kind: 'duelResult', round, answers: full, until } }
+}
+
+/** Gesamtzeit der richtigen Antworten – entscheidet bei Punktgleichstand */
+export function duelTime(s: GameState, id: string) {
+  return (s.duel?.rounds ?? []).reduce(
+    (sum, r) => sum + (r.answers?.[id] ?? []).reduce((t, x) => t + (x.correct ? x.ms : 0), 0),
+    0,
+  )
+}
+
+/** Rangliste: Punkte, bei Gleichstand im Duell die schnellere Zeit */
+export function ranking(s: GameState): Player[] {
+  return [...s.players].sort((a, b) => b.score - a.score || (s.duel ? duelTime(s, a.id) - duelTime(s, b.id) : 0))
 }
 
 /** Gibt es in diesem Zustand einen Zeitpunkt, an dem tick() etwas ändert? */
@@ -454,7 +606,11 @@ export function nextDeadline(s: GameState): number | null {
       return ph.until
     case 'finalWager':
     case 'finalQuestion':
+    case 'duelPick':
+    case 'duelRound':
       return ph.deadline + 1
+    case 'duelResult':
+      return ph.until || null
     default:
       return null
   }
