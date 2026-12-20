@@ -12,7 +12,11 @@ import {
   useHostGame,
   useOfflineGame,
 } from './game/hooks'
-import type { Format, GameState } from './game/types'
+import type { Action, Format, GameState } from './game/types'
+import { HERZ_CARDS } from './herz/cards'
+import { HerzClientLobby, HerzGame, HerzHostLobby, HerzOfflineLobby, HerzShell } from './herz/HerzGame'
+import { clearHerz, herzStart, LOCAL_IDS, loadHerz, saveNames, useHerzHost, useHerzOffline } from './herz/hooks'
+import type { HerzAction, HerzState } from './herz/types'
 import { newRoomCode, normalizeCode } from './net/room'
 import { Game } from './ui/Game'
 import { ClientLobby, HostLobby, OfflineLobby } from './ui/Lobby'
@@ -25,6 +29,10 @@ type Screen =
   | { s: 'host'; code: string; me: string | null; name: string; format: Format; resume: GameState | null }
   | { s: 'join'; code: string }
   | { s: 'client'; code: string; name: string }
+  | { s: 'herzSetup' }
+  | { s: 'herzOffline'; resume: HerzState | null }
+  | { s: 'herzHostSetup' }
+  | { s: 'herzHost'; code: string; me: string; name: string; resume: HerzState | null }
 
 function initialScreen(): Screen {
   const join = new URLSearchParams(location.search).get('join')
@@ -36,6 +44,7 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>(initialScreen)
   const home = () => {
     clearSaved()
+    clearHerz()
     history.replaceState(null, '', location.pathname)
     setScreen({ s: 'home' })
   }
@@ -55,18 +64,50 @@ export default function App() {
       return <JoinScreen code={screen.code} go={setScreen} onBack={home} />
     case 'client':
       return <ClientGame code={screen.code} name={screen.name} onExit={home} />
+    case 'herzSetup':
+      return (
+        <HerzShell>
+          <HerzSetup go={setScreen} onBack={home} />
+        </HerzShell>
+      )
+    case 'herzOffline':
+      return (
+        <HerzShell>
+          <HerzOffline resume={screen.resume} onExit={home} />
+        </HerzShell>
+      )
+    case 'herzHostSetup':
+      return (
+        <HerzShell>
+          <HerzHostSetup go={setScreen} onBack={() => setScreen({ s: 'herzSetup' })} />
+        </HerzShell>
+      )
+    case 'herzHost':
+      return (
+        <HerzShell>
+          <HerzHost {...screen} onExit={home} />
+        </HerzShell>
+      )
   }
 }
 
 function Home({ go }: { go(s: Screen): void }) {
   const saved = loadSaved()
   const resumable = saved && !['lobby', 'gameOver'].includes(saved.state.phase.kind) ? saved : null
+  const herz = loadHerz()
+  const herzResumable = herz && !['lobby', 'over'].includes(herz.state.phase.kind) ? herz : null
   const items: { icon: string; title: string; sub: string; onClick(): void }[] = [
     {
       icon: '⚔️',
       title: 'Duell',
       sub: '2 Spieler · 6 Kategorien abwechselnd wählen · ca. 10 Minuten',
       onClick: () => go({ s: 'duel' }),
+    },
+    {
+      icon: '💞',
+      title: 'Herzensfragen',
+      sub: 'Für Ehepaare · Wie gut kennt ihr euch?',
+      onClick: () => go({ s: 'herzSetup' }),
     },
     {
       icon: '🙋',
@@ -121,11 +162,23 @@ function Home({ go }: { go(s: Screen): void }) {
           ▶ Laufendes Spiel fortsetzen
         </button>
       )}
+      {herzResumable && (
+        <button
+          className="btn primary big herz-btn"
+          onClick={() =>
+            herzResumable.code && herzResumable.me
+              ? go({ s: 'herzHost', code: herzResumable.code, me: herzResumable.me, name: '', resume: herzResumable.state })
+              : go({ s: 'herzOffline', resume: herzResumable.state })
+          }
+        >
+          💞 Herzensfragen fortsetzen
+        </button>
+      )}
       <div className="menu-grid">
         {items.map((it, i) => (
           <motion.button
             key={it.title}
-            className={`menu-card ${i === 0 ? 'wide' : ''}`}
+            className={`menu-card ${i < 2 ? 'wide' : ''} ${it.icon === '💞' ? 'herz-card-btn' : ''}`}
             onClick={it.onClick}
             initial={{ opacity: 0, y: 30 }}
             animate={{ opacity: 1, y: 0 }}
@@ -140,7 +193,7 @@ function Home({ go }: { go(s: Screen): void }) {
       </div>
       <p className="muted small footer">
         {QUESTIONS.length} Fragen in {CATEGORIES.length} Kategorien · jede mit Bibelstelle · Zitate nach Luther 1912 und
-        Elberfelder 1905
+        Elberfelder 1905 · {HERZ_CARDS.length} Herzensfragen
       </p>
     </div>
   )
@@ -322,7 +375,7 @@ function JoinScreen({ code: initial, go, onBack }: { code: string; go(s: Screen)
 
 function ClientGame({ code, name, onExit }: { code: string; name: string; onExit(): void }) {
   const [me] = useState(playerId)
-  const { state, offset, status, error, send } = useClientGame(code, me, name)
+  const { state, offset, status, error, send } = useClientGame<GameState | HerzState, Action | HerzAction>(code, me, name)
 
   if (status === 'error' && (!state || state.phase.kind === 'lobby'))
     return (
@@ -356,11 +409,139 @@ function ClientGame({ code, name, onExit }: { code: string; name: string; onExit
         </button>
       </div>
     )
-  if (state.phase.kind === 'lobby') return <ClientLobby state={state} me={me} onBack={onExit} />
+  const banner = status !== 'open' && <div className="net-banner">Verbindung unterbrochen – verbinde neu …</div>
+  if ('game' in state && state.game === 'herz')
+    return (
+      <HerzShell>
+        {banner}
+        {state.phase.kind === 'lobby' ? (
+          <HerzClientLobby state={state} onBack={onExit} />
+        ) : (
+          <HerzGame state={state} me={me} dispatch={send} isHost={false} onExit={onExit} />
+        )}
+      </HerzShell>
+    )
+  const quiz = state as GameState
+  if (quiz.phase.kind === 'lobby') return <ClientLobby state={quiz} me={me} onBack={onExit} />
   return (
     <>
-      {status !== 'open' && <div className="net-banner">Verbindung unterbrochen – verbinde neu …</div>}
-      <Game state={state} me={me} dispatch={send} offset={offset} isHost={false} roomCode={code} onExit={onExit} />
+      {banner}
+      <Game state={quiz} me={me} dispatch={send} offset={offset} isHost={false} roomCode={code} onExit={onExit} />
+    </>
+  )
+}
+
+// ---------- Herzensfragen ----------
+
+function HerzSetup({ go, onBack }: { go(s: Screen): void; onBack(): void }) {
+  return (
+    <div className="screen">
+      <button className="back" onClick={onBack}>
+        ← Zurück
+      </button>
+      <motion.div className="hero" initial={{ y: -20, opacity: 0 }} animate={{ y: 0, opacity: 1 }}>
+        <motion.div className="hero-icon" animate={{ scale: [1, 1.12, 1] }} transition={{ repeat: Infinity, duration: 1.8 }}>
+          💞
+        </motion.div>
+        <h1 className="title">Herzensfragen</h1>
+        <p className="subtitle">Das Frage-Antwort-Spiel für Ehepaare</p>
+      </motion.div>
+      <p className="muted center-text">
+        Ihr beantwortet dieselbe Frage – und tippt, was der andere sagt. Über Glauben, Bibel, Ehe, Erinnerungen und
+        Träume, locker oder mit Tiefgang.
+      </p>
+      <div className="menu-grid">
+        <motion.button className="menu-card" whileTap={{ scale: 0.96 }} onClick={() => go({ s: 'herzOffline', resume: null })}>
+          <span className="menu-icon">📱</span>
+          <span className="menu-title">Ein Handy</span>
+          <span className="menu-sub">Zum Antworten kurz weitergeben</span>
+        </motion.button>
+        <motion.button className="menu-card" whileTap={{ scale: 0.96 }} onClick={() => go({ s: 'herzHostSetup' })}>
+          <span className="menu-icon">📱📱</span>
+          <span className="menu-title">Zwei Handys</span>
+          <span className="menu-sub">Raum erstellen, Partner tritt bei</span>
+        </motion.button>
+      </div>
+      <p className="muted small center-text">Der Partner öffnet auf seinem Handy „Raum beitreten“.</p>
+    </div>
+  )
+}
+
+function HerzOffline({ resume, onExit }: { resume: HerzState | null; onExit(): void }) {
+  const { state, dispatch } = useHerzOffline(resume)
+  if (state.phase.kind === 'lobby')
+    return (
+      <HerzOfflineLobby
+        state={state}
+        dispatch={dispatch}
+        onBack={onExit}
+        onStart={(names) => {
+          saveNames(names)
+          LOCAL_IDS.forEach((id, i) => dispatch({ t: 'join', id, name: names[i] }))
+          dispatch(herzStart())
+        }}
+      />
+    )
+  return <HerzGame state={state} me={null} dispatch={dispatch} isHost onExit={onExit} />
+}
+
+function HerzHostSetup({ go, onBack }: { go(s: Screen): void; onBack(): void }) {
+  const [name, setName] = useState(savedName())
+  return (
+    <div className="screen">
+      <button className="back" onClick={onBack}>
+        ← Zurück
+      </button>
+      <h1>💞 Raum für zwei</h1>
+      <p className="muted">Dein Partner tritt mit seinem Handy über Code oder QR bei. Beide Handys brauchen Internet.</p>
+      <label className="field">
+        Dein Name
+        <input value={name} maxLength={16} onChange={(e) => setName(e.target.value)} placeholder="z. B. Anna" autoFocus />
+      </label>
+      <button
+        className="btn primary big"
+        disabled={!name.trim()}
+        onClick={() => {
+          saveName(name.trim())
+          go({ s: 'herzHost', code: newRoomCode(), me: playerId(), name: name.trim(), resume: null })
+        }}
+      >
+        Raum öffnen
+      </button>
+    </div>
+  )
+}
+
+function HerzHost({
+  code,
+  me,
+  name,
+  resume,
+  onExit,
+}: {
+  code: string
+  me: string
+  name: string
+  resume: HerzState | null
+  onExit(): void
+}) {
+  const { state, dispatch, status, error } = useHerzHost(code, me, name, resume)
+  if (state.phase.kind === 'lobby')
+    return (
+      <HerzHostLobby
+        state={state}
+        code={code}
+        status={status}
+        error={error}
+        dispatch={dispatch}
+        onStart={() => dispatch(herzStart())}
+        onBack={onExit}
+      />
+    )
+  return (
+    <>
+      {status !== 'open' && <div className="net-banner">{status === 'error' ? `Verbindungsproblem: ${error}` : 'Verbinde …'}</div>}
+      <HerzGame state={state} me={me} dispatch={dispatch} isHost onExit={onExit} />
     </>
   )
 }

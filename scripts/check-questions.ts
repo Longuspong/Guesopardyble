@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { CATEGORY_IDS, QUESTIONS } from '../src/data'
+import { CLOSING_VERSE, HERZ_CARDS } from '../src/herz/cards'
 
 const CACHE = join(import.meta.dirname, '..', '.cache', 'bible')
 const SOURCES = {
@@ -175,6 +176,24 @@ async function main() {
     }
   }
 
+  // Herzensfragen: Struktur und Verse
+  const cardIds = new Set<string>()
+  for (const c of [...HERZ_CARDS, { id: 'abschluss', verse: CLOSING_VERSE } as (typeof HERZ_CARDS)[number]]) {
+    if (cardIds.has(c.id)) errors.push(`${c.id}: doppelte ID`)
+    cardIds.add(c.id)
+    if (c.options && (c.options.length !== 4 || new Set(c.options.map((o) => o.toLowerCase())).size !== 4))
+      errors.push(`${c.id}: Auswahl braucht 4 verschiedene Möglichkeiten`)
+    if (!c.verse) continue
+    const { tr, b, c: ch, v } = c.verse.qt
+    const text = norm(bible[tr].get(key(b, ch, v)) ?? '')
+    if (!text) errors.push(`${c.id}: Vers ${b}.${ch}.${v} nicht gefunden`)
+    // Die Textdatei hat vereinzelt verlorene Umlaute am Versanfang („ber alles“) – dann ohne erstes Wort vergleichen
+    else if (!text.includes(norm(c.verse.text)) && !text.includes(norm(c.verse.text).split(' ').slice(1).join(' ')))
+      errors.push(`${c.id}: Vers passt nicht zu ${tr} ${b}.${ch}.${v}\n   „${c.verse.text}“\n   ${text}`)
+    const book = BOOKS.find(([name]) => c.verse!.ref.startsWith(name + ' '))
+    if (book?.[1] !== b) errors.push(`${c.id}: Buch in „${c.verse.ref}“ passt nicht zu ${b}`)
+  }
+
   // Stellenprüfung
   let checked = 0
   for (const q of QUESTIONS) {
@@ -192,6 +211,7 @@ async function main() {
     warnings.push(`${q.id}: „${q.kw ?? q.a}“ ${where} (${q.ref})`)
   }
 
+  console.log(`${HERZ_CARDS.length} Herzkarten, ${HERZ_CARDS.filter((c) => c.verse).length} Verse`)
   console.log(`${QUESTIONS.length} Fragen, ${QUESTIONS.filter((q) => q.quote).length} Zitate, ${checked} Stellen geprüft`)
   for (const w of warnings) console.log('⚠️  ' + w)
   for (const e of errors) console.log('❌ ' + e)

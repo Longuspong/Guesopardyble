@@ -102,7 +102,7 @@ export function useOfflineGame(mode: Exclude<Mode, 'online'>, format: Format, re
 export type NetStatus = 'connecting' | 'open' | 'lost' | 'error'
 
 export function useHostGame(code: string, me: string | null, myName: string, format: Format, resume: GameState | null) {
-  const roomRef = useRef<HostRoom | null>(null)
+  const roomRef = useRef<HostRoom<GameState, Action> | null>(null)
   const [status, setStatus] = useState<NetStatus>('connecting')
   const [error, setError] = useState<string | null>(null)
 
@@ -121,7 +121,7 @@ export function useHostGame(code: string, me: string | null, myName: string, for
   const { dispatch, ref } = engine
 
   useEffect(() => {
-    const room = new HostRoom(code, {
+    const room = new HostRoom<GameState, Action>(code, {
       onHello: (id, name) => {
         const s = ref.current
         const known = s.players.some((p) => p.id === id)
@@ -152,15 +152,16 @@ export function useHostGame(code: string, me: string | null, myName: string, for
   return { ...engine, status, error }
 }
 
-export function useClientGame(code: string, me: string, name: string) {
-  const [state, setState] = useState<GameState | null>(null)
+/** Mitspieler-Seite eines Raums – für alle Spiele gleich, der Stand kommt vom Host */
+export function useClientGame<S = GameState, A = Action>(code: string, me: string, name: string) {
+  const [state, setState] = useState<S | null>(null)
   const [offset, setOffset] = useState(0)
   const [status, setStatus] = useState<NetStatus>('connecting')
   const [error, setError] = useState<string | null>(null)
-  const roomRef = useRef<ClientRoom | null>(null)
+  const roomRef = useRef<ClientRoom<S, A> | null>(null)
 
   useEffect(() => {
-    const room = new ClientRoom(code, me, name, {
+    const room = new ClientRoom<S, A>(code, me, name, {
       onState: (s, hostNow) => {
         setOffset(hostNow - Date.now())
         setState(s)
@@ -178,7 +179,7 @@ export function useClientGame(code: string, me: string, name: string) {
     return () => room.close()
   }, [code, me, name])
 
-  const send = useCallback((a: Action) => roomRef.current?.send(a), [])
+  const send = useCallback((a: A) => roomRef.current?.send(a), [])
   return { state, offset, status, error, send }
 }
 

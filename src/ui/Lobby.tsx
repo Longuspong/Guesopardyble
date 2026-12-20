@@ -143,7 +143,7 @@ export function OfflineLobby({
   )
 }
 
-function QR({ text }: { text: string }) {
+export function QR({ text }: { text: string }) {
   const [src, setSrc] = useState('')
   useEffect(() => {
     QRCode.toDataURL(text, { margin: 1, width: 220, color: { dark: '#0b1d4d', light: '#ffffff' } }).then(setSrc)

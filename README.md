@@ -17,6 +17,18 @@ Spielbrett-Regeln: 6 Kategorien × 5 Fragen (100–500 Punkte), „Doppelt oder 
 Finalrunde mit geheimen Einsätzen. Antworten per Multiple Choice, also automatisch gewertet.
 Minuspunkte, Anzahl der Kategorien und das Finale lassen sich einstellen.
 
+## 💞 Herzensfragen – für Ehepaare
+
+Ein Frage-Antwort-Kartenspiel für zwei, auf **einem Handy** (zum Antworten kurz weitergeben) oder **zwei Handys** (Raum mit Code/QR).
+
+- Beide beantworten dieselbe Karte für sich selbst und tippen dann, was der Partner geantwortet hat. Danach wird gemeinsam aufgedeckt.
+- Auswahlkarten (4 Möglichkeiten) werden automatisch gewertet. Bei Freitext-Karten entscheidet die Person, um deren Antwort es geht: 💞 Volltreffer (2), 🙂 fast (1), 🙈 daneben (0).
+- Ihr spielt als **Team**: Am Ende zeigt ein Herz, wie gut ihr euch kennt (in Prozent).
+- 140 Karten in 7 Themen: Glaube & Gebet, Bibel ganz persönlich, Ehe & Alltag, Erinnerungen, Träume & Zukunft, Gemeinde & Dienst, Lustiges.
+- Tiefe wählbar: locker, Tiefgang oder gemischt. Spiellänge 8, 12 oder 16 Karten.
+- Viele Karten haben einen Gesprächsimpuls und einen Bibelvers (Luther 1912). Die Verse prüft `npm run check` ebenfalls wörtlich.
+- Die Karten stehen in `src/herz/cards.ts` und die Spiellogik in `src/herz/engine.ts`.
+
 ## Fragen
 
 - 350 Fragen in 14 Kategorien (je 5 pro Schwierigkeitsstufe), Dateien in `src/data/q-*.ts`
@@ -37,7 +49,7 @@ Minuspunkte, Anzahl der Kategorien und das Finale lassen sich einstellen.
 - Mehrspieler ohne eigenen Server: WebRTC über [PeerJS](https://peerjs.com). Der öffentliche PeerJS-Server
   vermittelt nur den Verbindungsaufbau, danach laufen die Daten direkt zwischen den Handys.
   Das Host-Handy hält den Spielstand und entscheidet, wer zuerst gebuzzert hat.
-- Spiellogik als reine Funktion in `src/game/engine.ts` (getestet mit Vitest)
+- Spiellogik als reine Funktionen in `src/game/engine.ts` und `src/herz/engine.ts` (getestet mit Vitest)
 - läuft komplett statisch → Deployment auf **Vercel** ohne weitere Konfiguration (Framework: Vite)
 
 ```bash

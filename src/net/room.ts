@@ -1,5 +1,4 @@
 import Peer, { type DataConnection } from 'peerjs'
-import type { Action, GameState } from '../game/types'
 
 /**
  * Handy-zu-Handy-Verbindung per WebRTC (PeerJS).
@@ -24,27 +23,28 @@ export function normalizeCode(code: string) {
   return code.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4)
 }
 
-export type ToHost = { type: 'hello'; playerId: string; name: string } | { type: 'action'; action: Action }
+export type ToHost<A> = { type: 'hello'; playerId: string; name: string } | { type: 'action'; action: A }
 
-export type ToClient =
-  | { type: 'state'; state: GameState; now: number }
+export type ToClient<S> =
+  | { type: 'state'; state: S; now: number }
   | { type: 'reject'; reason: string }
 
-export interface HostHandlers {
+export interface HostHandlers<A> {
   onHello(playerId: string, name: string): string | null
-  onAction(playerId: string, action: Action): void
+  onAction(playerId: string, action: A): void
   onDisconnect(playerId: string): void
   onStatus?(status: 'connecting' | 'open' | 'error', detail?: string): void
 }
 
-export class HostRoom {
+/** Host-Seite eines Raums. S = Spielstand, A = Aktionen der Spieler */
+export class HostRoom<S, A> {
   peer: Peer | null = null
   private conns = new Map<DataConnection, string | null>()
   private closed = false
-  private h: HostHandlers
+  private h: HostHandlers<A>
   code: string
 
-  constructor(code: string, h: HostHandlers) {
+  constructor(code: string, h: HostHandlers<A>) {
     this.code = code
     this.h = h
     this.open(0)
@@ -76,11 +76,11 @@ export class HostRoom {
   private accept(conn: DataConnection) {
     this.conns.set(conn, null)
     conn.on('data', (raw) => {
-      const msg = raw as ToHost
+      const msg = raw as ToHost<A>
       if (msg.type === 'hello') {
         const reject = this.h.onHello(msg.playerId, msg.name)
         if (reject) {
-          conn.send({ type: 'reject', reason: reject } satisfies ToClient)
+          conn.send({ type: 'reject', reason: reject } satisfies ToClient<S>)
           setTimeout(() => conn.close(), 500)
           return
         }
@@ -99,8 +99,8 @@ export class HostRoom {
     conn.on('error', drop)
   }
 
-  broadcast(state: GameState) {
-    const msg: ToClient = { type: 'state', state, now: Date.now() }
+  broadcast(state: S) {
+    const msg: ToClient<S> = { type: 'state', state, now: Date.now() }
     for (const [conn, id] of this.conns) if (id && conn.open) conn.send(msg)
   }
 
@@ -110,23 +110,23 @@ export class HostRoom {
   }
 }
 
-export interface ClientHandlers {
-  onState(state: GameState, hostNow: number): void
+export interface ClientHandlers<S> {
+  onState(state: S, hostNow: number): void
   onReject(reason: string): void
   onStatus(status: 'connecting' | 'open' | 'lost' | 'error', detail?: string): void
 }
 
-export class ClientRoom {
+export class ClientRoom<S, A> {
   private peer: Peer
   private conn: DataConnection | null = null
   private closed = false
   private retry = 0
-  private h: ClientHandlers
+  private h: ClientHandlers<S>
   private code: string
   private playerId: string
   private name: string
 
-  constructor(code: string, playerId: string, name: string, h: ClientHandlers) {
+  constructor(code: string, playerId: string, name: string, h: ClientHandlers<S>) {
     this.code = code
     this.playerId = playerId
     this.name = name
@@ -155,10 +155,10 @@ export class ClientRoom {
     conn.on('open', () => {
       this.retry = 0
       this.h.onStatus('open')
-      conn.send({ type: 'hello', playerId: this.playerId, name: this.name } satisfies ToHost)
+      conn.send({ type: 'hello', playerId: this.playerId, name: this.name } satisfies ToHost<A>)
     })
     conn.on('data', (raw) => {
-      const msg = raw as ToClient
+      const msg = raw as ToClient<S>
       if (msg.type === 'state') this.h.onState(msg.state, msg.now)
       else if (msg.type === 'reject') {
         this.closed = true
@@ -178,8 +178,8 @@ export class ClientRoom {
     setTimeout(() => this.connect(), Math.min(5000, 800 * this.retry))
   }
 
-  send(action: Action) {
-    if (this.conn?.open) this.conn.send({ type: 'action', action } satisfies ToHost)
+  send(action: A) {
+    if (this.conn?.open) this.conn.send({ type: 'action', action } satisfies ToHost<A>)
   }
 
   close() {
